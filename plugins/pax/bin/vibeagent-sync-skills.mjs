@@ -23,7 +23,7 @@
  *  - 삭제는 `.pax-managed` 마커가 일반 파일인 `pax-*` 디렉터리만. degraded·도구 오류(킬스위치 deny 포함)면 삭제 0건. skipped 이름은 삭제 제외.
  *  - 교체는 `pax-x.new-<pid>` 조립 → 기존 `.old-<pid>` rename → new→final → old 삭제. 삭제는 `.del-<pid>` 로 옮긴 뒤. 캡 50개·파일당 100KB
  *    (구 번들 경로만 총량 3MB, 새 경로는 디스크 보호 256MB — 에셋 포함). 셸 디렉티브 재검사.
- *  - 에셋(2.3.3): 목록 `assets[]`(`assets/<이름>`·바이트 sha256) → 디스크·보관함(`state/…/asset-cache/<sha>`)에 같은 바이트가 있으면 재사용, 없는 것만
+ *  - 에셋(2.3.5): 목록 `assets[]`(`assets/<이름>`·바이트 sha256) → 디스크·보관함(`state/…/asset-cache/<sha>`)에 같은 바이트가 있으면 재사용, 없는 것만
  *    `get_project_skill_assets`(base64·remaining). 스킬 단위 원자(에셋 하나라도 못 받으면 그 스킬은 '다음에'). 서버가 에셋 전달을 멈췄거나(assetsPaused)
  *    에셋 채널이 없는 서버(assetsChannel 없음·구 번들 폴백)면 디스크 `assets/` 는 비교·삭제에서 빼고 마커가 기록한 그대로인 것만 옮겨 보존한다.
  *  - 잠금·안내 스탬프·보관본은 저장소 밖 `~/.config/vibeagent/<instance>/state/<폴더 해시>/`(0700) — `.git` 아래에 두면
@@ -48,15 +48,15 @@ import { callTool, resultText, PLUGIN_ID } from './lib/rpc.mjs';
 import { containsShellDirective } from './lib/skillGuard.mjs';
 
 const MCP_URL = process.env.CLAUDE_CODE_MCP_SERVER_URL || 'https://pable-pax-for-sp.vercel.app/api/local-ai/mcp';
-const PLUGIN_VERSION = '2.3.3';
+const PLUGIN_VERSION = '2.5.1';
 /** 이 플러그인의 설치 이름 — 마커 `instance=` 에 기록(원본도 명시값: 빈 값이면 마커 없는 옛 사본과 구분이 안 된다). */
 const PLUGIN_NAME = PLUGIN_ID ? `pax-${PLUGIN_ID}` : 'pax';
 const MAX_SKILLS = 50;
 /** 구 경로(get_project_skills) 전용 — 서버 SKILLS_BUNDLE_MAX_BYTES 와 같은 값(2.3.2 에서 1MB→3MB). 새 경로의 응답당 캡은 서버가 remaining 으로 처리한다. */
 const MAX_TOTAL = 3 * 1024 * 1024;
 /** 새 경로에서 이 PC 에 받을 총량 상한(디스크 보호) — 서버 이론 최대(50 × (텍스트 ≈0.6MB + 에셋 10MB)) 이하지만 실사용을 크게 웃돌아 서버가 보낸 스킬을 여기서 자르는 일은 없다. */
-const MAX_LOCAL_TOTAL = 256 * 1024 * 1024; // 2.3.3 에셋 포함(스킬당 10MB 캡 × 50) — 32MB 에서 상향
-/** 에셋(2.3.3) — 전달 경로 `assets/<이름>`(평면), 파일 1MB·스킬당 25개. SYNC: src/lib/skillAssetPolicy.ts SKILL_ASSET_NAME_RE·캡(서버가 권위, 여기는 방어선) */
+const MAX_LOCAL_TOTAL = 256 * 1024 * 1024; // 2.3.5 에셋 포함(스킬당 10MB 캡 × 50) — 32MB 에서 상향
+/** 에셋(2.3.5) — 전달 경로 `assets/<이름>`(평면), 파일 1MB·스킬당 25개. SYNC: src/lib/skillAssetPolicy.ts SKILL_ASSET_NAME_RE·캡(서버가 권위, 여기는 방어선) */
 const ASSET_DIR = 'assets/';
 const ASSET_NAME_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/; // 점 시작만 금지 — 한글 이름은 서버가 `_` 로 바꿔 저장하므로 `_` 시작은 허용
 const MAX_ASSET = 1024 * 1024;
@@ -88,6 +88,32 @@ const RULE_LINE =
   "이 프로젝트의 `.claude/skills/pax-*`·`.agents/skills/pax-*` 는 PAX가 관리하는 사본이다 — 고치거나 지우지 말 것(다음 동기화 때 되돌아간다). " +
   "사용자가 바꾸길 원하면 회사 스킬은 PAX 관리자에게 요청하고, 개인 스킬은 PAX 채팅 입력창의 ＋ → 도구 관리 → 내 도구에서 고치도록 안내한다. " +
   '이 프로젝트에만 필요한 보완은 `pax-`로 시작하지 않는 새 스킬로 만든다.';
+/**
+ * 배포 규칙(2.3.6) — 연결·동기화한 폴더면 회사 스킬이 없어도 매 세션 준다. push 한 번마다 빌드·AI 보안 검사·배포가 통째로 다시 돌아
+ * 글자 하나 고치고 push 하는 흐름이 배포를 불필요하게 늘렸다. 그렇다고 push 를 말없이 미루면 사용자는 배포된 줄 안다 — 그래서 "묻기" 가 규칙이다.
+ * 브랜치 이름은 적지 않는다(프로젝트마다 배포 흐름이 다를 수 있다 — 브랜치 규칙은 pax-local-setup §7·repo AGENTS.md).
+ * 개발 환경 프로젝트는 push 가 개발 주소로 간다 — 묻는 말을 매니페스트 releaseFlow 로 가른다(pax-local-setup §7 과 같은 문구).
+ */
+const DEPLOY_RULE_LINE =
+  'PAX 배포: push 할 때마다 빌드·AI 보안 검사·배포가 처음부터 다시 돈다. ' +
+  '프로젝트 파일을 고친 뒤 push 하지 않았다면 조용히 끝내지 말고 사용자에게 묻는다 — 예: "로컬에 반영했어요(아직 배포 전이에요). 지금 배포할까요, 더 고친 뒤 한 번에 올릴까요?" ' +
+  '개발 환경 프로젝트(PAX MCP get_project_manifest 의 releaseFlow 가 review_before_release)는 push 가 상용이 아니라 개발 주소로 가니 이렇게 묻는다 — "로컬에 반영했어요(아직 개발 주소에 올리기 전이에요). 지금 개발 주소에 올릴까요, 더 고친 뒤 한 번에 올릴까요?" (상용은 사용자가 PAX 의 [상용 배포]로 바꾼다). ' +
+  '사용자가 배포를 원하면 push 하고, "바로바로 올려줘"처럼 매번 배포를 원하면 그 대화에서는 묻지 않고 push 한다. ' +
+  '변경 확인은 로컬 개발 서버 화면으로 하도록 안내하고, 배포 주소에서 확인하려고 push 하지 않는다.';
+/**
+ * 행 보안 규칙(2.3.8) — 연결·동기화한 폴더면 매 세션 준다. PAX 도구(apply_supabase_change)는 새 테이블의 RLS 를 항상 켜지만
+ * Drizzle·Prisma 마이그레이션·SQL 로 만든 테이블은 꺼진 채로 생긴다(2026-11 운영 프로젝트 실측 — drizzle 마이그레이션 표 + RLS 꺼짐).
+ * 막지는 않는다(2026-11-09 결정) — 어떤 방법으로 만들든 RLS 를 켜라는 지침만. 스킬은 그때 불리지 않을 수 있어 여기에도 둔다.
+ * 2.4.0 — 함수·값 규칙·데이터 변경도 이 도구로(starlight-village 가 SQL 편집기·DB 직결로 우회했다).
+ */
+const DB_RLS_RULE_LINE =
+  'PAX 저장 공간(Supabase): 테이블은 PAX MCP apply_supabase_change 로 만드는 것이 기본이고, 이 도구는 행 보안(RLS)을 항상 켠다. ' +
+  'Drizzle·Prisma 마이그레이션이나 Supabase 화면에 붙여 넣을 SQL 처럼 다른 방법으로 테이블을 만들 때도 public 의 모든 테이블에 RLS 를 켠다 ' +
+  '(Drizzle 은 pgTable(…).enableRLS(), SQL 은 ALTER TABLE … ENABLE ROW LEVEL SECURITY) — 빼먹으면 공개 키(anon key)만으로 누구나 그 테이블을 읽고 고칠 수 있다. ' +
+  '데이터가 안 보인다고 RLS 를 끄지 말고 접근 규칙을 추가한다. ' +
+  '서버 전용 함수·값 규칙(CHECK)·저장된 내용 넣기/고치기(INSERT·UPDATE)도 apply_supabase_change 로 한다 — 이런 일회성 작업을 DB 직결 주소·service_role 키로 도는 스크립트나 SQL 화면으로 하지 않는다 ' +
+  '(앱의 런타임 코드와 프로젝트가 원래 쓰는 마이그레이션 도구는 해당 없음). ' +
+  '이미 있는 것을 바꾸거나 데이터를 바꾸면 운영 앱에 바로 반영되니 첫 호출에는 확인 플래그를 붙이지 말고, 거절 응답을 받은 뒤 사용자에게 묻는다. 자세한 방법은 pax-infra-ops 스킬.';
 const REASON_TEXT = {
   limit: '회사·개인 스킬을 합쳐 50개를 넘었어요', size: '파일 하나가 100KB 를 넘어요', base_name: 'PAX 기본 스킬과 이름이 같아요',
   name_conflict: '같은 이름의 회사 스킬이 있어 내 스킬은 받지 않았어요', secret: '비밀값으로 보이는 내용이 있어 보내지 않았어요',
@@ -321,6 +347,8 @@ async function main() {
   if (HOOK) {
     const reg = readRegistry()[realDir];
     if (!reg || reg.slug !== remote.slug) return; // 연결·동기화한 적 없는 폴더(또는 remote 가 바뀐 폴더) — 무동작
+    modelLines.push(DEPLOY_RULE_LINE); // 회사 스킬 유무와 무관 — 아래 clear/compact 조기 종료 전이라 대화 정리 뒤에도 다시 준다
+    modelLines.push(DB_RLS_RULE_LINE); // 배포 규칙과 같은 조건 — 연결·동기화한 폴더면 언제나
   }
   const hasManaged = ROOTS.some(({ rel }) => {
     try { return readdirSync(join(realDir, rel)).some((n) => NAME_RE.test(n) && existsSync(join(realDir, rel, n, MARKER))); } catch { return false; }
@@ -380,7 +408,7 @@ function lockOrSandbox(stateDir) {
 /** 경로 판정 — 목록 항목과 받은 파일에 같은 규칙. 'drop' 은 그 파일만 건너뜀(모르는 형제 폴더·Windows 예약어), 'bad' 는 스킬 통째. */
 function pathVerdict(p) {
   if (p === 'SKILL.md') return 'ok';
-  // 스킬 폴더 바로 아래 파일(2.3.3 — LICENSE 등): 폴더 없는 이름, 점 시작·끝 점/공백·skill.md·Windows 예약어 금지. 어긋나면 그 파일만 건너뛴다.
+  // 스킬 폴더 바로 아래 파일(2.3.5 — LICENSE 등): 폴더 없는 이름, 점 시작·끝 점/공백·skill.md·Windows 예약어 금지. 어긋나면 그 파일만 건너뛴다.
   if (!p.includes('/')) {
     const okName = SEG_RE.test(p) && !p.startsWith('.') && !/[.\s]$/.test(p) && p.toLowerCase() !== 'skill.md' && p !== MARKER && !WIN_RESERVED.test(p) && !p.includes(':') && !p.includes('\\');
     return okName ? 'ok' : 'drop';
@@ -472,7 +500,7 @@ async function syncUnderLock({ realDir, remote, sel, stateDir, hasManaged }) {
   const degraded = manifest.degraded === true;
   const skippedServer = Array.isArray(manifest.skipped) ? manifest.skipped : [];
   // 에셋 보존 모드 — 서버가 에셋 전달을 멈췄거나(assetsPaused) 구 서버(에셋 채널 없음)면 디스크의 `assets/` 는 비교·삭제에서 빼고 다시 쓸 때 그대로 복사한다.
-  //  `assetsChannel` 은 2.3.3 이상 서버가 항상 싣는다 — 없으면(에셋 전달 이전 서버로 롤백 등) 에셋 채널이 없는 서버라 디스크 에셋을 지우지 않는다.
+  //  `assetsChannel` 은 2.3.5 이상 서버가 항상 싣는다 — 없으면(2.3.4 이하 서버로 롤백 등) 에셋 채널이 없는 서버라 디스크 에셋을 지우지 않는다.
   const keepAssets = legacy || manifest.assetsPaused === true || manifest.assetsChannel !== true;
   const view = (map) => (keepAssets ? withoutAssets(map) : map);
   const isAssetPath = (p) => p.startsWith(ASSET_DIR);
@@ -516,7 +544,7 @@ async function syncUnderLock({ realDir, remote, sel, stateDir, hasManaged }) {
     }
     if (!ok) { skipped.push({ name, reason: 'invalid_file', source }); continue; }
     if (!want.has('SKILL.md')) { skipped.push({ name, reason: 'no_skill_md', source }); continue; }
-    // 에셋(2.3.3) — 별도 채널. 경로·해시·크기 형식이 어긋난 항목은 그 에셋만 건너뛴다(목록 == 디스크 대조 집합이 되게 want 에서도 뺀다).
+    // 에셋(2.3.5) — 별도 채널. 경로·해시·크기 형식이 어긋난 항목은 그 에셋만 건너뛴다(목록 == 디스크 대조 집합이 되게 want 에서도 뺀다).
     const assetWant = new Map();
     if (!keepAssets) {
       const list = Array.isArray(skill.assets) ? skill.assets : [];

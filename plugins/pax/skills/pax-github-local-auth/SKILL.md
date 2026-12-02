@@ -4,7 +4,7 @@ description: "PAX(sp) · 로컬에서 private GitHub repo를 clone/push 하기 �
 ---
 # 로컬 GitHub 인증
 
-**Codex:** PAX 연결은 호스트가 자동 전달하는 현재 채팅의 `threadId`로 선택됩니다. 도구 인자에 채팅 ID를 만들거나 다른 채팅의 값을 넣지 마세요. 연결은 `connect`, 해제는 `disconnect`, 스킬 저장은 `sync_skills` 도구를 사용합니다. `session_required`면 Codex 업데이트·재시작을 안내하고 최근 연결이나 폴더 연결로 우회하지 않습니다. 로컬 파일을 바꾸기 전에는 연결 서비스와 작업 폴더가 맞는지 확인하세요. Claude Code의 기존 호출 방식은 유지합니다.
+**Codex:** PAX 연결은 호스트가 자동 전달하는 현재 채팅의 `threadId`로 선택됩니다. 도구 인자에 채팅 ID를 만들거나 다른 채팅의 값을 넣지 마세요. 연결은 `connect`, 해제는 `disconnect`, 스킬 저장은 `sync_skills` 도구를 사용합니다. `session_required`면 Codex 업데이트·재시작을 안내하고 최근 연결이나 폴더 연결로 우회하지 않습니다. 로컬 파일을 바꾸기 전에는 연결한 프로젝트와 작업 폴더가 맞는지 확인하세요. Claude Code의 기존 호출 방식은 유지합니다.
 
 private repo는 **사용자 본인의 GitHub 인증**으로 clone/push 합니다. PAX 서버는 GitHub 토큰을 내려주지 않습니다.
 
@@ -19,7 +19,7 @@ private repo는 **사용자 본인의 GitHub 인증**으로 clone/push 합니다
   3. 완료 답을 받으면 `gh auth status`로 검증한 뒤 **`gh auth setup-git`을 실행**(멱등). 백그라운드(비대화형) 로그인은 git 자격증명 연결 프롬프트를 건너뛰므로, 이 명령이 없으면 `gh`는 로그인돼 있어도 `git clone`/`push`가 인증 실패합니다. (코드는 약 15분 후 만료 — 만료 시 같은 명령 재실행.)
   - 백그라운드 실행이 안 되는 환경이면 같은 명령을 사용자가 터미널에 직접 붙여넣도록 안내(터미널 대화형 로그인은 git 연결을 물어보므로 `setup-git` 은 생략 가능). 편집기(VS Code 등)의 GitHub 로그인도 대안.
 - PAX 연결(`/pax-sp:connect`)에는 gh 가 필요 없습니다 — 이 로그인은 clone/push 용입니다. 해당 repo 에 권한이 있는 GitHub 계정으로 로그인하세요. `git ls-remote` 가 성공하면 이 단계를 통째로 건너뛰세요.
-- push는 **manifest(`get_project_manifest`)의 `workingBranch` 브랜치로만**. 다른 브랜치(main 등) 직접 push 금지(배포 정책 + 브랜치 보호 규칙이 거부).
-- gh CLI는 **clone/push 인증 + 조회 전용**입니다. **조회는 허용** — `gh run list`/`gh run view`/`gh pr checks`/`gh pr view --comments` 로 빌드·게이트 로그를 더 깊이 볼 수 있습니다(인프라 디버깅용). 하지만 **PR 생성·머지(`gh pr create`/`gh pr merge`)는 금지** — workingBranch에 push 하면 워크플로우가 PR·보안 게이트·머지를 자동 처리합니다(수동 PR은 충돌·게이트 우회).
+- push는 **매니페스트(`get_project_manifest`)의 `workingBranch` 로만** — 보통 `develop`, 개발 환경 프로젝트·work 플로우 프로젝트는 `work`. 그 밖의 브랜치(main — work 이면 develop 도) 직접 push 금지(Vercel 비멤버 author 차단 + 배포 정책 + 브랜치 보호 규칙이 거부).
+- gh CLI는 **clone/push 인증 + 조회 전용**입니다. **조회는 허용** — `gh run list`/`gh run view`/`gh pr checks`/`gh pr view --comments` 로 빌드·게이트 로그를 더 깊이 볼 수 있습니다(인프라 디버깅용). 하지만 **PR 생성·머지(`gh pr create`/`gh pr merge`)는 금지** — 작업 브랜치에 push 하면 워크플로우가 PR·보안 게이트·머지를 자동 처리합니다(수동 PR은 충돌·게이트 우회).
 - 권한 오류(403/404)면 사용자의 GitHub 계정이 해당 org repo 멤버인지, SAML SSO 인가가 유효한지 확인하도록 안내.
 - **PAX 서버의 GitHub 토큰을 요청하지 마세요.**
