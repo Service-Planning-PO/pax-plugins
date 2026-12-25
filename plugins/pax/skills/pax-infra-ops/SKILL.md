@@ -16,6 +16,7 @@ description: "PAX(sp) · Supabase/Vercel/pable studio 등록 조회·생성·배
 - Vercel 배포 상태: `get_vercel_status` / 배포 실패 로그: `get_deploy_logs`
 - 환경변수 **키 이름** 목록: `list_vercel_env` (보안상 값은 못 봅니다 — 키 이름만. **배포(Vercel) 환경 쪽만 보여줍니다** — 설정값 저장소 목록은 PAX 웹 [코드] 탭의 `.env.local`에서 확인)
 - PR 게이트 상태: `get_pr_gate_status`
+- 예약 실행(Vercel 크론) 상태 — 등록된 일정·한국 시간·코드 파일·`CRON_SECRET` 유무: `get_scheduled_jobs` (만들기는 pax-scheduled-jobs 스킬)
 
 ## 생성·변경 (편집자/소유자 역할 + GitHub 쓰기 권한 필요)
 - 테이블/컬럼 생성 + 접근 규칙(RLS) + 인덱스 + 서버 전용 함수·값 규칙(CHECK)·저장된 내용 넣기/고치기: `apply_supabase_change` — **테이블·컬럼 삭제와 타입 변경, 데이터 지우기는 불가** (아래 '저장 공간 구조 바꾸기')
@@ -223,6 +224,20 @@ SQL 파일을 그대로 실행하는 도구는 없습니다. 파일을 읽고 �
 - 데이터가 안 보인다고 `ALTER TABLE … DISABLE ROW LEVEL SECURITY` 로 끄지 마세요. 접근 규칙을 추가해서 푸세요.
 - 함수·값 규칙·데이터 넣기/고치기 같은 **일회성 작업**은 DB 직결 주소·service_role 키로 도는 스크립트나 Supabase 화면용 SQL 로 돌리지 말고 `apply_supabase_change` 로 하세요 — 실행 권한·확인 질문·감사 기록이 지켜집니다. 앱의 런타임 코드(서버 라우트의 Drizzle·Prisma·service_role 접속)와 프로젝트가 원래 쓰는 마이그레이션 도구(drizzle-kit·prisma migrate)는 해당하지 않습니다.
 - Drizzle·Prisma 스키마 파일이 있는 프로젝트면 이 도구로 건 값 규칙을 스키마에도 적으세요(Drizzle `check()`) — 스키마와 실제 저장 공간이 어긋나지 않게.
+
+## 앱 코드가 DB 에 직접 붙을 때는 SSL 을 켭니다
+
+새로 만드는 저장 공간은 **SSL 없는 DB 연결을 받지 않습니다**(`no pg_hba.conf entry … SSL off` 로 거절). 서버 코드가 DB 직결 주소
+(`SUPABASE_DB_URL`)로 Drizzle·Prisma·`postgres`·`pg` 를 쓸 때는 SSL 을 켜고 붙으세요 — 예전에 만든 저장 공간에서도 SSL 연결은 그대로 됩니다.
+
+| 드라이버 | SSL 켜는 법 |
+|---|---|
+| postgres.js(`drizzle-orm/postgres-js`) | `postgres(process.env.SUPABASE_DB_URL!, { ssl: 'require' })` |
+| node-postgres `pg`(`drizzle-orm/node-postgres`) | `new Pool({ connectionString: process.env.SUPABASE_DB_URL, ssl: { rejectUnauthorized: false } })` |
+
+- 주소에 `sslmode=require` 만 붙이는 방식은 `pg` 가 인증서 검증으로 읽어 `self-signed certificate` 로 실패할 수 있습니다 — 위처럼 코드 옵션으로 켜고, 주소에 `sslmode` 가 있으면 빼세요.
+- 그 밖의 도구도 그 도구 문서대로 SSL 을 켜고, 인증서 검증 오류가 나면 검증 없이 암호화만 하는 설정을 쓰세요. SSL 을 끄지 마세요.
+- supabase-js(공개 키·service_role 키로 부르는 HTTPS API)는 원래 HTTPS 라 해당 없습니다.
 
 ## 파일 올리기 — pable studio 로그인 앱
 <!-- SYNC: 아래 코드는 skills/supabase-storage/SKILL.md '서버 창구' 절과 바이트 동일(supabase:selfcheck [13] 이 대조) -->

@@ -31,8 +31,8 @@
 | `app/auth/logout/route.ts` | refresh 폐기 + 쿠키 삭제 후 `/login` |
 | `lib/portal-server-token.ts` | (자동 발송 앱만) `getServerToken()` — 로그인한 사람 없이 시스템 메일을 보낼 서버 토큰(5분) |
 | `lib/system-mail.ts` | (자동 발송 앱만) `sendSystemMail()` — 시스템 메일 보내기 |
-| `lib/cron-runs.ts` | (예약 발송 앱만) 같은 메일을 두 번 보내지 않는 표식 — 앱 DB(`cron_runs`, 서버 전용) |
-| `app/api/cron/<이름>/route.ts` + `vercel.json` | (예약 발송 앱만) Vercel Cron 이 부르는 주소 — `CRON_SECRET` 이 맞을 때만 보낸다 |
+| `lib/cron-auth.ts`·`lib/cron-runs.ts` + `vercel.json` | (예약 발송 앱만) 예약 실행 스킬(웹 `scheduled-jobs` · 로컬 AI `pax-scheduled-jobs`)의 틀 그대로 — `CRON_SECRET` 확인·같은 메일을 두 번 보내지 않는 표식(`cron_runs`, 서버 전용)·일정 |
+| `app/api/cron/<이름>/route.ts` | (예약 발송 앱만) Vercel 크론이 부르는 주소 — 아래 "예약 발송" 예 |
 
 `src/` 를 쓰는 프로젝트(PAX 기본)는 `src/lib/…`·`src/app/…` 에 둔다. import 는 `@/lib/sso`(PAX 기본 tsconfig `@/* → ./src/*`) —
 별칭이 없는 프로젝트면 상대 경로로 바꾼다.
@@ -47,7 +47,7 @@
 2. **설정값 3종** — `PORTAL_URL`(pable studio 정본 주소 = 토큰의 iss) · `SSO_CLIENT_ID`(`dev-{번호}` — 정식 서비스로 승격되면 정식 서비스 ID) · `SSO_CLIENT_SECRET`(서버 전용).
    `claim_portal_sso_key` 가 배선한다. v1 의 `SSO_SECRET`·`SSO_SERVICE_ID` 는 쓰지 않는다. **새 환경변수를 만들지 마라** —
    세션 서명 키·토큰 암호화 키는 `SSO_CLIENT_SECRET` 에서 유도한다. 예외는 넷뿐이다: 자동 발송용 키를 받은 앱의 `SSO_SERVER_SECRET`
-   (로그인 비밀값과 다른 값 — `claim_portal_sso_key` 가 함께 저장한다)과 예약 발송을 만드는 앱의 `CRON_SECRET`(무작위 값 — 웹 채팅은 `manage_env generate_secret` 으로 서버가 만들고, 로컬 AI 는 터미널에서 만든다. 직접 지어내지 않는다) — 아래 "자동 발송" 절,
+   (로그인 비밀값과 다른 값 — `claim_portal_sso_key` 가 함께 저장한다)과 예약 발송을 만드는 앱의 `CRON_SECRET`(무작위 값 — 웹 채팅은 `manage_env generate_secret` 으로 서버가 만들고, 로컬 AI 는 터미널에서 만든다. 직접 지어내지 않는다 — 예약 실행 스킬) — 아래 "자동 발송" 절,
    다른 pable studio 서비스를 부르는 앱의 그 서비스 주소 `<이름>_SERVICE_URL`(비밀 아님 · https — 서비스 ID 는 코드 상수) — `service-connections.md`,
    그리고 AI 도구 로그인(이 앱의 MCP 서버)을 만드는 앱의 MCP 주소 `MCP_RESOURCE`(비밀 아님 · 등록된 배포 주소 + `/api/mcp` — AI 도구 토큰의 `aud` 와 비교할 값) — `mcp-server.md`.
    예약 발송 표식(`cron_runs`)은 이미 있는 Supabase 설정값(`NEXT_PUBLIC_SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`)을 쓴다.
@@ -1270,72 +1270,24 @@ export async function sendSystemMail(mail: {
 }
 ```
 
-### 예약 발송 — `lib/cron-runs.ts` + `app/api/cron/<이름>/route.ts` + `vercel.json`
+### 예약 발송 — `app/api/cron/<이름>/route.ts`
 
-정해진 시간에 보내려면 Vercel Cron 이 이 주소를 부르게 한다. **`CRON_SECRET` 이 맞을 때만** 보낸다 — Vercel 은 설정값 `CRON_SECRET` 이 있으면
-`Authorization: Bearer <값>` 을 붙여 부른다. `CRON_SECRET` 은 무작위 값으로 만든다 — 웹 채팅은 `manage_env generate_secret`(서버가 만들고 값을 돌려주지 않는다),
-로컬 AI 는 터미널의 `openssl rand -hex 32`(SKILL.md "자동 발송용 키" 절 — 직접 지어내지 않는다) → 재배포.
+정해진 시간에 보내려면 **예약 실행 스킬**(웹 채팅 `load_skill("scheduled-jobs")` · 로컬 AI `pax-scheduled-jobs`)을 먼저 읽고 그 틀을 그대로 쓴다 —
+`CRON_SECRET`(무작위 값 — 직접 지어내지 않는다)·`lib/cron-auth.ts`(`CRON_SECRET` 이 맞을 때만 연다)·`lib/cron-runs.ts`·표식 저장 공간 `cron_runs`(서버 전용)·
+`vercel.json` 일정(UTC)·로그인 가드에서 `/api/cron/` 빼기·배포 뒤 `get_scheduled_jobs` 확인. 여기에는 메일만의 부분을 적는다.
 
-**같은 메일을 두 번 보내지 않게 표식을 남긴다.** Vercel Cron 은 같은 실행을 두 번 부르거나 건너뛸 수 있고, 실패해도 다시 부르지 않는다.
-표식은 **앱 DB 에** 둔다(서버 메모리는 인스턴스마다 따로라 막지 못한다). 저장 공간(Supabase)이 연결되지 않은 앱이면 먼저 연결한다(supabase-schema 스킬).
-표식 저장 공간은 이렇게 만든다(서버 전용 — 앱 키로는 읽고 쓸 수 없다):
-
-```json
-{
-  "purpose": "예약 발송이 같은 메일을 두 번 보내지 않게 하는 표식",
-  "tables": [{ "name": "cron_runs", "serverOnly": true, "columns": [
-    { "name": "job", "type": "string", "nullable": false },
-    { "name": "run_key", "type": "string", "nullable": false }
-  ] }],
-  "indexes": [{ "table": "cron_runs", "columns": ["job", "run_key"], "unique": true }]
-}
-```
-
-```ts
-// lib/cron-runs.ts — 예약 발송 표식. 서버 전용(service_role). 🚫 'use client'·proxy·middleware 에서 import 하지 마라
-import { createClient } from '@supabase/supabase-js'
-
-function admin() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-  if (!url || !key) throw new Error('cron_runs: 저장 공간 설정값 없음')
-  return createClient(url, key, { auth: { persistSession: false } })
-}
-
-/** 처음이면 true(이번 실행이 보낸다), 이미 있으면 false. 그 밖의 오류는 던진다 — "이미 보냄"으로 읽으면 매일 조용히 건너뛴다 */
-export async function claimRun(job: string, runKey: string): Promise<boolean> {
-  const { error } = await admin().from('cron_runs').insert({ job, run_key: runKey })
-  if (!error) return true
-  if (error.code === '23505') return false // 중복 = 이미 보냈다(또는 보내는 중)
-  throw new Error(`cron_runs 기록 실패(${error.code})`)
-}
-
-/** 확실히 보내지 못했을 때만 표식을 지운다 — 다음 실행이 다시 보내게 */
-export async function releaseRun(job: string, runKey: string): Promise<void> {
-  const { error } = await admin().from('cron_runs').delete().eq('job', job).eq('run_key', runKey)
-  if (error) console.warn(`[cron] 표식 지우기 실패(${error.code}) — ${job} ${runKey} 는 다음 실행이 건너뛴다`)
-}
-```
+**같은 메일을 두 번 보내지 않게 묶음마다 표식을 남긴다.** Vercel 크론은 같은 실행을 두 번 부르거나 건너뛸 수 있고, 실패해도 다시 부르지 않는다.
+**보냈는지 모르면(`unknown`) 표식을 지우지 않는다** — 두 번 가는 것보다 낫다.
 
 ```ts
 // app/api/cron/daily-mail/route.ts (예)
-import { timingSafeEqual } from 'node:crypto'
 import { sendSystemMail } from '@/lib/system-mail'
+import { cronGuard } from '@/lib/cron-auth'
 import { claimRun, releaseRun } from '@/lib/cron-runs'
 
-/** null = CRON_SECRET 이 없다(열어 두지 않는다) */
-function authorized(req: Request): boolean | null {
-  const secret = process.env.CRON_SECRET
-  if (!secret) return null
-  const got = Buffer.from(req.headers.get('authorization') ?? '')
-  const want = Buffer.from(`Bearer ${secret}`)
-  return got.length === want.length && timingSafeEqual(got, want)
-}
-
 export async function GET(req: Request) {
-  const ok = authorized(req)
-  if (ok === null) return Response.json({ code: 'not_configured' }, { status: 503 })
-  if (!ok) return Response.json({ code: 'unauthorized' }, { status: 401 })
+  const denied = cronGuard(req) // CRON_SECRET 이 없으면 503, 다르면 401
+  if (denied) return denied
   const today = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10) // 한국 날짜
   // ← 먼저 앱 DB 에서 오늘 보낼 묶음을 읽는다(읽기가 실패하면 표식을 남기기 전에 끝난다). 받는 사람은 앱이 정한 목록 — 한 통에 50명까지, 넘으면 묶음을 나눈다
   const batches: { key: string; to: string[]; subject: string; body: string }[] = [
@@ -1376,14 +1328,8 @@ export async function GET(req: Request) {
 }
 ```
 
-- **일정은 UTC 다** — 한국 시간 아침 8시 = `0 23 * * *`(전날 23시 UTC). 두 번째 줄(`0 1 * * *` = 한국 10시)은 **같은 날 다시 보내기**다 — 첫 실행이 보냈으면 표식이 있어 건너뛴다.
-  이미 `vercel.json` 이 있으면 `crons` 만 더한다.
-- Vercel Cron 은 **운영 배포에서만** 돈다(미리보기·로컬에서는 돌지 않는다). Vercel 무료(Hobby) 계정은 일정 하나가 하루 1번까지이고 정한 시각의 한 시간 안 어느 때에 돈다 —
-  더 자주 돌게 적으면 배포가 거절된다(일정 줄을 여러 개 두는 것은 된다).
-- 앱에 로그인 가드(Next 16 의 `proxy.ts`, 이전 `middleware.ts`)가 있으면 **`/api/cron/` 을 가드에서 뺀다** — Vercel Cron 은 리다이렉트를 따라가지 않아서,
-  가드가 세션이 없다고 `/auth/sso` 로 보내면 그 실행은 그냥 끝난다(이 주소는 `CRON_SECRET` 이 지킨다). `next.config` 의 `trailingSlash: true` 도 같은 이유로 예약 주소를 막는다(308).
-- 로컬 시험: `curl -H "Authorization: Bearer <로컬 .env 의 CRON_SECRET>" http://localhost:3000/api/cron/daily-mail` — 실제 메일이 나간다(받는 사람을 본인으로 바꿔 시험한다).
-  같은 날 다시 시험하려면 `cron_runs` 의 그 줄을 지운다.
+- 한국 시간 아침 8시 = `0 23 * * *`(UTC). 두 번째 줄(한국 10시)은 **같은 날 다시 보내기**다 — 첫 실행이 보냈으면 표식이 있어 건너뛴다. 일정 규칙·막히는 곳은 예약 실행 스킬.
+- 시험하면 **실제 메일이 나간다** — 받는 사람을 본인으로 바꿔 시험한다. 같은 날 다시 시험하려면 `cron_runs` 의 그 줄을 지운다.
 
 ## 출시 전 체크리스트 (v2)
 
@@ -1402,7 +1348,7 @@ export async function GET(req: Request) {
 - [ ] (자동 발송) `get_portal_registration` 의 `serverKey` 가 `'issued'` 이고 `claim_portal_sso_key` 가 `SSO_SERVER_SECRET` 을 저장했다(승격된 등록 `'service_managed'` 는 `serverSecretState` 가 `'present'`) → 재배포. 받는 사람은 앱이 정한 목록이다
 - [ ] (자동 발송) 받는 사람·제목·내용을 앱이 정한다 — 로그인한 사용자가 보내는 메일은 본인 명의 발송(`/api/graph/mail/send`)이다 · 미리보기에서도 실제로 나간다고 사용자에게 알렸다
 - [ ] (본문 이미지) 본문의 `cid:` 값과 `images`(본인 명의 발송은 `attachments`)의 `contentId` 가 대소문자까지 짝이 맞고, PNG·JPEG·GIF 에 `alt` 가 있다 · 받은 메일에서 이미지가 보이는 것을 확인했다
-- [ ] (예약 발송) `CRON_SECRET` 이 있고 예약 주소는 그 값이 맞을 때만 보낸다(없으면 503) · 묶음마다 표식(`cron_runs`, 서버 전용 + 중복 금지)을 남긴다 · 로그인 가드·`trailingSlash` 가 `/api/cron/` 을 막지 않는다 · 일정이 UTC 기준이다
+- [ ] (예약 발송) 예약 실행 스킬의 틀(`cronGuard`·`cron_runs`·`vercel.json`)을 그대로 썼다 · 묶음마다 표식을 남기고 보냈는지 모르면 지우지 않는다 · 상용에 나간 뒤 `get_scheduled_jobs` 의 `problems` 가 비어 있다
 - [ ] (AI 도구 로그인) `mcp-server.md` 의 체크리스트 — `MCP_RESOURCE` 를 넣고 재배포했다 · `/api/mcp`·`/.well-known/oauth-protected-resource` 가 로그인 가드 밖이다 · 이 레시피의 `verifyAccessToken`(`typ: 'JWT'`)은 바꾸지 않았다
 
 ## 오류 안내 (`/login?error=`)
@@ -1440,6 +1386,6 @@ export async function GET(req: Request) {
 | 로그 `[mail] … 보냈는지 모름` | 응답 시간 초과·pable studio 502 — 실제로 갔을 수도 있다 | 표식을 남겨 다시 보내지 않는다 — 받는 사람에게 확인하고, 안 갔으면 `cron_runs` 의 그 줄을 지운 뒤 예약 주소를 다시 부른다 |
 | 자동 발송이 `admin_required` + `system_mail_from_not_registered` | 회사 시스템 발신 계정의 도메인이 허용 목록에서 빠졌다 | 회사 관리자에게 요청한다(`portal-api.md` send-as 절 — 재시도 금지) |
 | 자동 발송이 `admin_required` + `system_mail_disabled` | pable studio 전체의 시스템 발신 메일이 설정되지 않았다 — **회사 관리자가 아니라 pable studio 운영사**가 고칠 문제다 | 운영사에 알린다(회사가 자기 시스템 발신 계정을 등록해도 그 회사는 풀린다) |
-| 예약 메일이 안 간다 | 일정이 UTC 라 9시간 어긋남 · 운영 배포가 아님 · 무료 플랜 하루 1번 · 로그인 가드(`proxy.ts`·`middleware.ts`)나 `trailingSlash` 가 `/api/cron/` 을 막음 · `CRON_SECRET` 없음(503) · 표식이 남아 건너뜀(로그 `[cron] 표식 지우기 실패`) | 위 원인을 차례로 확인한다(로컬 AI 는 `get_deploy_logs` 로 배포 로그를 볼 수 있다) |
+| 예약 메일이 안 간다 | 일정이 UTC 라 9시간 어긋남 · 운영 배포가 아님 · 무료 플랜 하루 1번 · 로그인 가드(`proxy.ts`·`middleware.ts`)나 `trailingSlash` 가 `/api/cron/` 을 막음 · `CRON_SECRET` 없음(503) · 표식이 남아 건너뜀(로그 `[cron] 표식 지우기 실패`) | `get_scheduled_jobs` 를 불러 `problems` 를 본다 — 원인별 할 일은 예약 실행 스킬의 "예약이 안 돌아요" 표 |
 | pable studio 화면이 "로그인 연동이 등록되지 않은 서비스예요" 인데 주소·포트는 맞다 | 등록된 배포 URL 에 경로가 있다(`https://host/app`) — pable studio 가 돌아갈 주소를 그 경로 아래로 등록했다 | 이 레시피는 도메인 루트 전용(규칙 1) — 앱을 도메인 루트에 배포하고 pable studio 등록의 배포 URL 에서 경로를 뺀다 |
 | Claude Code 같은 AI 도구가 이 앱에 로그인하지 못한다 · MCP 호출이 계속 401 | AI 도구 로그인(MCP 서버)은 웹 로그인과 따로 확인한다 | `mcp-server.md` 의 "증상 → 원인" 표 |

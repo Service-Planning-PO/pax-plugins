@@ -1,6 +1,6 @@
 # pable studio API 호출 (Bearer)
 
-SSO 로그인 후 만든 앱이 **pable studio 데이터(조직·사용자·회의실·캘린더·연락처·메일·프레즌스)를 조회/발송**하거나 **알림**(pable studio 알림함·Teams)을 보내야 할 때 참조. 출처: VibeWare `external-api-reference.md` — 전 엔드포인트를 여기 요약했다(Microsoft Graph 프록시 포함).
+SSO 로그인 후 만든 앱이 **pable studio 데이터(조직·사용자·회의실·캘린더·연락처·메일·프레즌스)를 조회/발송**하거나, **Outlook 캘린더에 일정을 등록**하거나, **알림**(pable studio 알림함·Teams)을 보내야 할 때 참조. 출처: VibeWare `external-api-reference.md` — 전 엔드포인트를 여기 요약했다(Microsoft Graph 프록시 포함).
 
 > 이 엔드포인트들은 **생성된 앱의 런타임 서버 코드**가 호출한다 — 네가 작성하는 라우트 코드의 일부이지, 에이전트(너)가 직접 호출하는 게 아니다. **`web_fetch`로 pable studio를 치지 마라**: 작성 시점엔 유효한 60초 토큰이 없고, `web_fetch`는 `Authorization` 헤더를 떼므로 401만 돌아온다.
 
@@ -46,6 +46,9 @@ const res = await fetch(`${access.portalOrigin}/api/org/users/${encodeURICompone
 | GET | `/api/graph/places` | `graph.Place.Read.All` (위임) | 조직 회의실 목록 |
 | GET | `/api/graph/places/availability` | `graph.Calendars.Read` **AND** `graph.Place.Read.All` (둘 다, 위임) | 회의실 free/busy + 예약 상세 |
 | GET | `/api/graph/me/calendar` | `graph.Calendars.Read` (위임) | 호출자 본인 캘린더 |
+| POST | `/api/graph/me/calendar/events` | `graph.Calendars.ReadWrite` (위임·민감) | 본인 명의로 Outlook 일정 등록 — 참석자 초대·회의실 예약·Teams 링크 |
+| PATCH | `/api/graph/me/calendar/events/{id}` | `graph.Calendars.ReadWrite` (위임·민감) | **이 앱이 만든** 일정 고치기 |
+| DELETE | `/api/graph/me/calendar/events/{id}` | `graph.Calendars.ReadWrite` (위임·민감) | **이 앱이 만든** 일정 취소 |
 | GET | `/api/graph/me/contacts` | `graph.Contacts.Read` (위임) | 본인 Outlook 개인 연락처 |
 | GET | `/api/graph/me/messages` | `graph.Mail.Read` (위임·민감) | 본인 받은편지함 위젯 |
 | GET | `/api/graph/presence/{email}` | `graph.Presence.Read.All` (**본인 면제**) | 프레즌스 단건 |
@@ -57,8 +60,10 @@ const res = await fetch(`${access.portalOrigin}/api/org/users/${encodeURICompone
 그 외(개발등록 워크플로우 도구용, 일반 앱에선 드묾): GET `/api/contest/registrations`(`portal.DevRegistrations.Read`), POST `/api/admin/dev-registrations/{id}/approve`·`/reject`(Bearer + portalRole ≥ service_manager).
 
 > ⚠️ **여기 없는 Graph 기능은 pable studio가 프록시하지 않는다** — 그룹/팀 멤버(owners·members)·Teams·OneDrive·SharePoint·타인 캘린더/메일 등. 이 경우 "pable studio에서 아직 지원되지 않아요"라고 안내하고 대안을 순서대로 제시한다: ① 전체 구성원 조회(`/api/org/users`) 후 앱에서 필요한 인원만 선별(`graph.User.Read.All` 필요) ② 명단을 엑셀·CSV 로 받아 반영 ③ pable studio 관리자에게 기능 추가 요청. 브라우저에서 복사한 MS 액세스 토큰을 설정값으로 저장하는 우회는 먼저 제안하지 마라(보통 1시간 만료). 직접 Microsoft(Entra) 연동은 사용자가 명시 요청할 때만 — IT 관리자의 앱 등록·승인이 필요함을 안내하고 진행한다.
+> **동료의 일정·빈 시간을 대신 읽는 API 도 없다**(회의실 빈 시간만 있다). 여러 사람의 시간을 맞추는 앱은 **참여자가 각자 앱에 로그인했을 때 본인 캘린더(`/api/graph/me/calendar`)를 읽어** 모은다. 다른 사람 캘린더에 일정을 **넣는** 것은 직접 쓰지 않고 참석자로 초대한다(아래 "일정 등록·수정·취소").
 
 `graph.*` **위임** 스코프 공통: 대상 사용자가 **pable studio에 최소 1회 로그인**했어야 하고, `/me/*` 는 JWT `sub` 본인 고정(타인 캘린더·메일 조회 불가). `send-as` 만 앱 권한이라 로그인 무관 — 로그인한 사람의 접근 토큰으로도, 자동 발송용 키로 받은 서버 토큰으로도 부를 수 있다.
+일정 등록(`graph.Calendars.ReadWrite`)만은 **회사의 Microsoft 관리자 동의가 따로** 있어야 한다 — 없으면 403 `consent_required`(다시 로그인해도 같다, 아래 절).
 
 ## 엔드포인트별 핵심 스펙
 
@@ -79,6 +84,103 @@ const res = await fetch(`${access.portalOrigin}/api/org/users/${encodeURICompone
 
 - 쿼리: `start`·`end` (ISO 8601 필수, 최대 90일)
 - 응답 `{ events: { id, subject, start: {dateTime, timeZone}, end: {…}, location?, organizer?, isAllDay?, isCancelled? }[] }` (시작시각 오름차순, 최대 250건)
+
+### 일정 등록·수정·취소 — /api/graph/me/calendar/events (민감)
+
+앱에서 확정한 약속·회의를 **로그인한 사람 명의로** Outlook 캘린더에 올린다. 그 사람이 주최자가 되고, 참석자를 넣으면 Microsoft 가 그 사람 이름으로 초대를 보내 각자의 캘린더에 들어간다(수락·거절은 Outlook 이 관리). 고치면 변경 알림이, 취소하면 취소 알림이 간다.
+
+| 하려는 것 | 쓰는 것 |
+|---|---|
+| 앱에서 정한 일정을 사람들의 Outlook 캘린더에 올린다(시간 확정·회의 잡기·초대) | **일정 등록** — 확정한 사람이 주최자, 나머지는 참석자 |
+| 회의실도 함께 잡는다 | 일정 등록의 `roomEmail` (회의실 목록·빈 시간은 위 `places`) |
+| 앱 화면에서만 보는 일정·예약 목록 | 이 API 가 아니다 — 앱 데이터로 만든다 |
+| 정해진 시각에 자동으로 일정을 만든다 | 만들지 않는다 — 아래 |
+
+- **다른 사람의 캘린더에 직접 쓰지 않는다.** 언제나 로그인한 사람이 주최자이고 나머지는 참석자다. "모두의 캘린더에 넣어 줘"는 참석자로 초대하는 것으로 만든다.
+- **로그인한 사람의 요청 처리 중에만 부른다**(확정 버튼을 누른 그 요청). 자동 발송용 키로 받은 서버 토큰으로는 부를 수 없다 — 아무도 앱을 쓰지 않을 때 자동으로 일정을 만드는 기능은 만들지 않는다.
+- **이 앱이 만든 일정만 고치고 취소한다.** 사용자가 Outlook 에서 직접 만든 일정·다른 앱이 만든 일정은 없는 일정과 같은 404 `event_not_found` 다.
+
+```ts
+// lib/studio-calendar.ts — 서버 전용. 로그인한 사람의 요청 처리 중에 부른다(그 사람이 주최자가 된다)
+import { getAccessToken } from '@/lib/portal-token'
+
+export type StudioEvent = { id: string; webLink: string | null; iCalUId: string | null; joinUrl: string | null }
+export type StudioEventInput = {
+  subject: string
+  start: string // 오프셋을 꼭 붙인다 — '2026-12-15T14:00:00+09:00'
+  end: string
+  attendees?: string[]
+  optionalAttendees?: string[]
+  roomEmail?: string
+  location?: string
+  body?: string
+  contentType?: 'Text' | 'HTML'
+  isAllDay?: boolean
+  timeZone?: string // 종일 일정에만
+  onlineMeeting?: boolean
+}
+/** 수정 — 바꿀 칸만. null 은 비움(body·location). onlineMeeting 은 못 바꾼다 */
+export type StudioEventChanges = Partial<Omit<StudioEventInput, 'onlineMeeting' | 'body' | 'location'>> & {
+  body?: string | null
+  location?: string | null
+}
+export type StudioEventResult<T> =
+  | { ok: true; value: T }
+  // http = pable studio 가 거절(status·error·code 로 가른다) · 나머지는 getAccessToken() 의 까닭(dev_bypass 면 등록하지 않은 것)
+  | { ok: false; reason: 'login_required' | 'unavailable' | 'dev_bypass' | 'http'; status?: number; error?: string; code?: string; blocked?: string[] }
+
+async function call<T>(method: 'POST' | 'PATCH' | 'DELETE', path: string, body: unknown, pick: (json: unknown) => T): Promise<StudioEventResult<T>> {
+  const access = await getAccessToken()
+  if (!access.ok) return { ok: false, reason: access.reason }
+  const res = await fetch(`${access.portalOrigin}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${access.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    cache: 'no-store',
+  })
+  const json = (await res.json().catch(() => null)) as { error?: string; code?: string; blocked?: string[] } | null
+  if (!res.ok) return { ok: false, reason: 'http', status: res.status, error: json?.error, code: json?.code, blocked: json?.blocked }
+  return { ok: true, value: pick(json) }
+}
+
+/** requestId 는 확정 사건마다 하나 — 재시도할 때만 같은 값을 다시 쓴다(같은 값이면 일정은 한 건). 응답의 id 를 저장해 둔다 */
+export function createStudioEvent(input: StudioEventInput, requestId: string) {
+  return call('POST', '/api/graph/me/calendar/events', { ...input, requestId }, (json) => (json as { event: StudioEvent }).event)
+}
+
+/** 시간은 start·end 를 함께 보낸다. 참석자 칸은 하나라도 보내면 세 칸이 새 목록 전체다 */
+export function updateStudioEvent(eventId: string, changes: StudioEventChanges) {
+  return call('PATCH', `/api/graph/me/calendar/events/${encodeURIComponent(eventId)}`, changes, (json) => (json as { event: StudioEvent }).event)
+}
+
+export function cancelStudioEvent(eventId: string) {
+  return call('DELETE', `/api/graph/me/calendar/events/${encodeURIComponent(eventId)}`, undefined, () => null)
+}
+```
+
+- body(만들기): `subject`✱(255자) · `start`✱·`end`✱(ISO 8601, **오프셋 필수** — `+09:00` 이나 `Z`. 최대 31일) · `requestId`✱(`[A-Za-z0-9._:-]` 1~128자) + `attendees`·`optionalAttendees`(이메일, 합쳐 **200명**) · `roomEmail`(회의실 이메일 — `places` 의 `emailAddress`) · `location`(장소 이름) · `body`·`contentType`("Text" 기본|"HTML", 100KB) · `isAllDay`·`timeZone` · `onlineMeeting`(Teams 회의 링크) 선택. 주최자 본인 주소는 참석자에서 저절로 빠진다.
+- **받지 않는 칸은 400 `unknown_field`** 다 — 반복 일정·첨부·미리 알림 시각은 없다. 사용자가 원하면 지어내지 말고 "반복 일정은 아직 안 돼요. 날짜마다 따로 등록해 드릴게요"처럼 안내한다.
+- `requestId` — **확정 사건마다 하나**(예: `poll-42-confirm-1` — 레코드 + 사건 + 차수). 응답을 못 받아 다시 보낼 때는 같은 값을 그대로 쓴다(일정이 두 번 생기지 않는다). 시간이 바뀌었으면 새로 만들지 말고 저장해 둔 id 로 수정한다.
+- 응답 201 `{ event: { id, webLink, iCalUId, joinUrl } }` — **`id` 를 앱 DB 에 저장한다**(수정·취소에 필요). 본인 캘린더 조회(`/api/graph/me/calendar`)가 주는 `id` 와 형식이 달라, 조회로 받은 id 는 수정·취소에 쓸 수 없다. `webLink` = Outlook 에서 여는 주소, `joinUrl` = Teams 회의 링크(`onlineMeeting: true` 일 때).
+- 수정(PATCH)은 **바꿀 칸만** 보낸다. 시간은 `start`·`end` 를 함께 · `isAllDay` 를 안 보내면 지금 일정의 종일 여부를 따른다 · 참석자 칸(`attendees`·`optionalAttendees`·`roomEmail`)은 **하나라도 보내면 세 칸이 새 목록 전체**(안 보낸 칸은 빈 목록 — 한 명만 더할 때도 전체를 다시 보낸다) · `body`·`location` 에 `null` 은 비움 · `requestId`·`onlineMeeting` 은 못 바꾼다. 응답 200 `{ event }`. 취소(DELETE)는 200 `{ ok: true }`.
+- 종일 일정: `isAllDay: true` + `start`·`end` 가 `timeZone`(기본 `Asia/Seoul`)의 **자정** — 끝은 마지막 날의 **다음 날 자정**(12월 15일 하루 = `2026-12-15T00:00:00+09:00` ~ `2026-12-16T00:00:00+09:00`). 종일이 아닌 일정에는 `timeZone` 을 보내지 않는다.
+- 참석자·회의실 주소는 메일과 같은 **허용 도메인**만 — 하나라도 밖이면 일정 전체가 403 `attendee_domain_not_allowed`(막힌 주소는 `blocked[]`). 앱 화면에서 그 사람들을 빼고 다시 확정하게 한다.
+- 오류는 `error`·`code` 로 가른다(문구 비교 금지):
+
+| 응답 | 뜻 | 앱이 할 일 |
+|---|---|---|
+| 403 `consent_required` | 그 회사가 Microsoft 에서 일정 등록 권한에 관리자 동의를 하지 않았다 | **다시 로그인으로 보내지 않는다**(풀리지 않는다). 앱의 확정은 그대로 끝내고, 캘린더 등록만 건너뛴 뒤 사용자에게 "회사 관리자가 일정 등록 권한에 동의하면 캘린더에도 올라가요"라고 알린다. 일정 안내는 메일로 보낼 수 있다 |
+| 401 | **스코프 미승인**(민감 스코프라 승인이 없으면 403 이 아니라 401 이다) · 다른 회사 계정으로 로그인한 세션 · 토큰 문제 | 되풀이해 부르지 않는다 — 서버 로그에 상태만 남기고 스코프 승인(아래 신청 안내)과 로그인한 회사를 확인 |
+| 403 `portal_login_required` | 그 사람이 pable studio 에 로그인한 적이 없거나 Microsoft 동의가 풀렸다 | pable studio 에 로그인하도록 안내 |
+| 403 `attendee_domain_not_allowed` · `organizer_domain_not_allowed` | 허용 도메인 밖의 주소 | 재시도하지 않는다 — `blocked[]` 의 사람을 빼게 한다 |
+| 404 `mailbox_unavailable` | 그 계정의 메일함이 Microsoft 365 에 없다(자체 메일 서버를 쓰는 회사 등) | 재시도하지 않는다 — 그 사람에게는 캘린더 등록 없이 진행한다 |
+| 404 `event_not_found` | 없는 일정이거나 이 앱이 만든 일정이 아니다(사용자가 Outlook 에서 지웠을 수 있다) | 저장해 둔 id 를 지우고, 필요하면 새 `requestId` 로 다시 등록 |
+| 400 `invalid_request` + `code` | 칸 오류(`start_invalid` · `end_invalid` · `range_invalid` · `all_day_not_midnight` · `attendee_invalid` · `too_many_attendees` · `unknown_field` · `no_changes` 등 — `requestId` 가 없거나 모양이 틀려도 여기다) | 호출 오류 — 자동 재시도하지 않고 서버 로그에 `code` 만 남긴다 |
+| 503 | 잠시 확인하지 못했다 | 같은 `requestId` 로 잠시 뒤 다시 |
+
+- **캘린더 등록이 실패해도 앱의 확정은 되돌리지 않는다** — 확정을 앱 DB 에 먼저 저장하고, 등록 결과(일정 id 또는 실패 까닭)를 그 레코드에 남긴다. 실패한 건은 화면에 [캘린더에 다시 올리기]를 두어 같은 `requestId` 로 다시 부른다.
+- 스코프 `graph.Calendars.ReadWrite` — 사용자가 pable studio "SSO 키 · 스코프" 창의 권한 목록에서 **"캘린더 일정 등록 (내 명의)"** 를 골라 신청 → 회사 관리자 승인(민감). 키는 바뀌지 않는다. 본인 캘린더 조회(`graph.Calendars.Read`)와는 별개의 스코프라, 둘 다 쓰면 둘 다 신청한다. 사용자에게: "앱이 Outlook 캘린더에 일정을 올리려면 'SSO 키 · 스코프' 창에서 '캘린더 일정 등록 (내 명의)'를 골라 신청해 주세요. 회사 관리자가 승인하면 쓸 수 있어요."
+- 권한 목록에 그 항목이 없거나 호출이 JSON 이 아닌 404 로 끝나면, 그 pable studio 는 아직 일정 등록을 지원하지 않는 것이다 — "pable studio에서 아직 지원되지 않아요"라고 안내하고 메일 안내로 대신한다.
 
 ### GET /api/graph/me/contacts — 본인 개인 연락처
 
@@ -219,7 +321,8 @@ export async function sendStudioNotice(to: string[], title: string, dedupeKey: s
 
 - 스코프 = "이 앱이 pable studio를 통해 호출할 수 있는 리소스 범위". 사용자가 pable studio **"SSO 키 · 스코프"** 창에서 필요한 스코프만 골라 신청 → 관리자 승인. **키는 바뀌지 않는다**(재배선·재배포 불필요, 다음 로그인부터 반영).
 - **위임 스코프**(`graph.me.*`, 캘린더·메일·프레즌스 등)는 해당 사용자가 **pable studio에 최소 1회 로그인**했어야 한다(Microsoft refresh_token 저장). 미로그인 시 **403 `portal_login_required`** — 재시도로 안 풀리고 사용자가 pable studio에서 동의해야 함.
-- **민감 스코프**(Mail.Read/Send·알림 보내기 등)는 매 호출마다 서버가 DB로 재확인 → 관리자가 회수하면 토큰이 유효해도 즉시 차단.
+- **민감 스코프**(Mail.Read/Send·알림 보내기·일정 등록 등)는 매 호출마다 서버가 DB로 재확인 → 관리자가 회수하면 토큰이 유효해도 즉시 차단.
+- **일정 등록 스코프**(`graph.Calendars.ReadWrite`)는 스코프 승인과 별개로 **회사의 Microsoft 관리자 동의**가 있어야 한다. 승인됐는데 **403 `consent_required`** 면 앱·사용자가 풀 수 없다 — 다시 로그인으로 보내지 말고 "일정 등록·수정·취소" 절대로 처리한다.
 
 ## 아바타(프로필 사진)
 
@@ -229,5 +332,5 @@ SSO JWT에는 사진이 없다(용량). 두 가지:
 
 ## 에러 / 키 회전
 
-- `401` = 인증 실패(토큰 검증 실패·승인 스코프 0·다른 회사 토큰). `403 scope_mismatch` = 앱의 `granted_scopes` 에 요구 스코프 없음(승인 필요). `403 portal_login_required` = 위임 스코프인데 사용자 pable studio 미로그인/동의 회수 — 재시도로 안 풀림. `400 invalid_request` = 쿼리·바디 검증 실패(code 필드로 세분). `502` = pable studio→Microsoft Graph 호출 실패. `503 transient` = 일시 오류, 잠시 후 재시도.
+- `401` = 인증 실패(토큰 검증 실패·승인 스코프 0·다른 회사 토큰). `403 scope_mismatch` = 앱의 `granted_scopes` 에 요구 스코프 없음(승인 필요). `403 portal_login_required` = 위임 스코프인데 사용자 pable studio 미로그인/동의 회수 — 재시도로 안 풀림. `403 consent_required` = 회사가 그 기능의 Microsoft 권한에 관리자 동의를 하지 않음(일정 등록) — 다시 로그인해도 안 풀림. `404 mailbox_unavailable` = 그 계정의 메일함이 Microsoft 365 에 없음(캘린더·메일·연락처·회의실 위임 API 공통) — 재시도하지 말고 그 기능을 숨기거나 안내. `400 invalid_request` = 쿼리·바디 검증 실패(code 필드로 세분). `502` = pable studio→Microsoft Graph 호출 실패. `503 transient` = 일시 오류, 잠시 후 재시도.
 - **키 재발급**: 스코프를 바꿔도 키는 그대로다. 키를 재발급했을 때만 이전 키가 1시간 함께 통과하고(유출 대응이면 즉시 중단) `SSO_CLIENT_SECRET` 을 새 값으로 교체한다(`claim_portal_sso_key` force → 재배포). 재발급은 등록마다 24시간에 3번까지(넘으면 `429 rotate_limit`).

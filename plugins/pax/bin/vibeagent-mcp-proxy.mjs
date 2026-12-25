@@ -43,7 +43,7 @@ const REQUIRE_PROJECT_DIR = process.argv.includes('--require-project-dir');
 
 const PROTOCOL_VERSION = '2025-06-18';
 // version 은 마켓플레이스 배포 시 아래 placeholder 가 실제 버전으로 치환됨(단일 소스: src/lib/pluginVersion.ts).
-const SERVER_INFO = { name: 'pax-local-ai-sp', version: '2.5.1' };
+const SERVER_INFO = { name: 'pax-local-ai-sp', version: '2.7.0' };
 // 서버가 "이 사용자가 구버전인가"를 알 수 있는 유일한 신호. 서버는 **헤더 부재 = 기능 도입 이전 버전**으로
 // 판정하므로 값이 이상해도 보내는 것 자체는 유지한다(baked 상수라 실패할 수 없다).
 // 비-ASCII/제어문자가 섞이면 fetch 가 TypeError 를 던져 **전 도구 호출이 실패**하므로 필터는 필수.
@@ -277,6 +277,11 @@ const TOOLS = [
   {
     name: 'get_pr_gate_status',
     description: 'push 후 GitHub Actions PR 게이트(빌드 + AI 보안 게이트)의 상태와 실패/BLOCK 사유를 반환합니다(read-only). 저장 브랜치(get_project_manifest 의 workingBranch — 바로 반영은 보통 develop, 개발 환경·work 플로우 프로젝트는 work) push 기준이며 개발 환경은 개발 주소·상용 대기 단계까지 알려 줍니다. 더 깊은 로그는 gh CLI 조회를 안내하세요.',
+    inputSchema: NOARGS,
+  },
+  {
+    name: 'get_scheduled_jobs',
+    description: '이 앱의 예약 실행(Vercel 크론)이 도는 데 필요한 것이 갖춰졌는지 확인합니다(read-only). Vercel 에 실제로 등록된 일정과 한국 시간·다음 실행, 일정 주소에 맞는 코드 파일(지금 상용 코드 기준), 상용 설정값의 CRON_SECRET 유무(값은 안 읽음)·상용 버전보다 나중에 바뀌었는지, trailingSlash·로그인 가드 같은 함정, push 했지만 아직 상용에 없는 일정을 돌려줍니다. problems 를 사용자에게 쉬운 말로 전하세요. 실행 기록은 볼 수 없습니다.',
     inputSchema: NOARGS,
   },
   {
